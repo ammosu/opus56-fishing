@@ -1,0 +1,11 @@
+target/
+node_modules/
+ref/
+logs/
+out/
+build/
+web/pkg/
+.venv/
+dl/
+*.blend1
+__pycache__/

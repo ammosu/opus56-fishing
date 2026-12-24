@@ -1,0 +1,42 @@
+[package]
+name = "bass"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "bass"
+path = "src/main.rs"
+
+[dependencies]
+wgpu = "31.0.1"
+glam = { version = "0.34.4", features = ["bytemuck"] }
+bytemuck = { version = "1", features = ["derive"] }
+log = "0.4"
+png = "0.18.1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+winit = "0.30"
+pollster = "1.0.3"
+env_logger = "*"
+cpal = "0.18.2"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "*"
+console_error_panic_hook = "*"
+console_log = "*"
+web-sys = { version = "*", features = ["Window","Document","Element","HtmlCanvasElement","HtmlElement","Location","EventTarget","Event","MouseEvent","PointerEvent","WheelEvent","KeyboardEvent","AudioContext","BaseAudioContext","AudioNode","AudioDestinationNode","ScriptProcessorNode","AudioProcessingEvent","AudioBuffer","Navigator","Gamepad","GamepadButton"] }
+
+[profile.dev]
+opt-level = 2
+debug = "line-tables-only"
+[profile.release]
+opt-level = 3
+[profile.web]
+inherits = "release"
+opt-level = 3
+lto = "thin"
+strip = "debuginfo"
