@@ -3,15 +3,15 @@ use std::{sync::Arc, time::Instant};
 use winit::{application::ApplicationHandler, event::{DeviceEvent, DeviceId, MouseButton, MouseScrollDelta, WindowEvent}, event_loop::*, keyboard::*, window::*};
 mod shots;
 
-struct Off { r: Renderer, t: wgpu::Texture, v: wgpu::TextureView, buf: wgpu::Buffer, w: u32, h: u32, stride: u32 }
+struct Off { r: Renderer, t: wgpu::Texture, v: wgpu::TextureView, buf: wgpu::Buffer, w: u32, h: u32, stride: u32, touch: bool }
 impl Off {
     fn new(w: u32, h: u32) -> Self {
         let inst = wgpu::Instance::default(); let (a, d, q) = pollster::block_on(bass::device(&inst, None)); eprintln!("adapter={}", a.get_info().name);
         let f = wgpu::TextureFormat::Rgba8UnormSrgb; let t = d.create_texture(&wgpu::TextureDescriptor { label: None, size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: f, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, view_formats: &[], texture_binding_view_dimension: None });
         let stride = (w * 4).next_multiple_of(256); let buf = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: (stride * h) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
-        Off { v: t.create_view(&Default::default()), t, buf, w, h, stride, r: Renderer::new(d, q, f, w, h) }
+        Off { touch: false, v: t.create_view(&Default::default()), t, buf, w, h, stride, r: Renderer::new(d, q, f, w, h) }
     }
-    fn draw(&mut self, g: &Game) { let mut e = self.r.dev.create_command_encoder(&Default::default()); self.r.render(g, &mut e, &self.v, 1.0 / 60.0, false); self.r.q.submit([e.finish()]); }
+    fn draw(&mut self, g: &Game) { let mut e = self.r.dev.create_command_encoder(&Default::default()); self.r.render(g, &mut e, &self.v, 1.0 / 60.0, self.touch); self.r.q.submit([e.finish()]); }
     fn read(&mut self) -> Vec<u8> {
         let mut e = self.r.dev.create_command_encoder(&Default::default());
         e.copy_texture_to_buffer(self.t.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &self.buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(self.stride), rows_per_image: None } }, wgpu::Extent3d { width: self.w, height: self.h, depth_or_array_layers: 1 });
@@ -60,14 +60,20 @@ fn demo(path: &str, seed: u64, segs: &str, w: u32, h: u32, hud: bool) {
     for k in 0..end { let i = a.drive(&g, dt); g.update(dt, &i); o.draw(&g); if segs.iter().any(|s| (s.0..s.1).contains(&k)) { tx.send(o.read()).unwrap(); out += 1; } }
     drop(tx); wr.join().unwrap(); let ok = ff.wait().unwrap().success(); let _ = std::fs::remove_file(&wavp); println!("{path}：{out} 格、{:.1} 秒，編碼{}，花了 {:.0} 秒", out as f32 / 60.0, if ok { "成功" } else { "失敗" }, t0.elapsed().as_secs_f32()); if !ok { exit(1); }
 }
-fn style_of(s: &str) -> Style { match s { "tight" => Style::Tight, "loose" => Style::Loose, "lazy" => Style::Lazy, "novice" => Style::Novice, "minnow" => Style::Minnow, _ => Style::Good } }
+/// 新手導覽的每種提示各截一張：照提示玩一整局，提示第一次出現後半秒拍下
+fn coach(dir: &str, seed: u64, touch: bool, w: u32, h: u32) {
+    std::fs::create_dir_all(dir).unwrap(); let mut g = Game::new(seed); g.coach.start(0); let mut a = Auto::new(seed, Style::Student); let mut seen = vec![]; let mut o = Off::new(w, h); o.touch = touch;
+    for _ in 0..60 * 130 { let i = a.drive(&g, 1.0 / 60.0); g.update(1.0 / 60.0, &i); if !g.coach.on { break; }
+        if let Some(c) = g.coach.cue.filter(|_| g.coach.cue_t > 0.38) { if !seen.contains(&(c.text, g.phase)) { seen.push((c.text, g.phase)); for _ in 0..16 { o.draw(&g); } let px = o.read(); let p = format!("{dir}/{:02}_{:?}.png", seen.len(), g.phase); println!("{p} {:.1}s {} 倍率 {:.2}", g.time, c.text, g.slow); save(&p, &px, w, h); } } }
+}
+fn style_of(s: &str) -> Style { match s { "tight" => Style::Tight, "loose" => Style::Loose, "lazy" => Style::Lazy, "novice" => Style::Novice, "minnow" => Style::Minnow, "student" => Style::Student, "clumsy" => Style::Clumsy, _ => Style::Good } }
 /// 無畫面試玩：每個種子×策略一條執行緒
 fn play_many(seeds: &str, styles: &str, secs: f32) {
     let mut hs = vec![]; for st in styles.split(',') { for sd in seeds.split(',').filter_map(|s| s.parse().ok()) { let style = style_of(st); hs.push(std::thread::spawn(move || play(sd, style, secs))); } }
     for h in hs { print!("{}", h.join().unwrap()); }
 }
 fn play(seed: u64, style: Style, secs: f32) -> String {
-    use std::fmt::Write; let mut o = format!("=== 種子{seed} {style:?}\n"); let mut g = Game::new(seed); let mut au = Auto::new(seed, style); let dt = 1.0 / 60.0;
+    use std::fmt::Write; let mut o = format!("=== 種子{seed} {style:?}\n"); let mut g = Game::new(seed); let mut au = Auto::new(seed, style); if matches!(style, Style::Student | Style::Clumsy) { g.coach.start(0); } let dt = 1.0 / 60.0;
     let mut ph = Phase::Ready; let mut mood = brain::Mood::Cruise; let t0 = Instant::now(); let mut tmax = 0.0f32; let mut hi = 0.0f32; let mut last = 0.0; let (mut land, mut lost, mut broke) = (0, 0, 0); let mut counted = false; let mut view0 = View::Eye; let mut cam0 = View::Eye; let (mut bites, mut wait, mut t_in, mut bend, mut gave, mut out0, mut turn, mut dir0) = (0, vec![], 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, g.cam.dir);
     for k in 0..(secs / dt) as usize {
         let i = au.drive(&g, dt); g.update(dt, &i); let t = k as f32 * dt;
@@ -133,12 +139,12 @@ impl ApplicationHandler for App {
             WindowEvent::MouseWheel { delta, .. } => { self.inp.drag += match delta { MouseScrollDelta::LineDelta(_, y) => y, MouseScrollDelta::PixelDelta(p) => p.y as f32 * 0.02 } }
             WindowEvent::KeyboardInput { event, .. } => { let d = event.state.is_pressed(); if let PhysicalKey::Code(k) = event.physical_key { match k {
                 KeyCode::KeyW | KeyCode::ArrowUp => self.keys[0] = d, KeyCode::KeyS | KeyCode::ArrowDown => self.keys[1] = d, KeyCode::KeyA | KeyCode::ArrowLeft => self.keys[2] = d, KeyCode::KeyD | KeyCode::ArrowRight => self.keys[3] = d, KeyCode::Space => self.inp.twitch = d,
-                KeyCode::KeyE if d => self.inp.drag += 1.0, KeyCode::KeyQ if d => self.inp.drag -= 1.0, KeyCode::KeyC if d && !event.repeat => self.inp.cam = true, KeyCode::Tab if d && !event.repeat => self.inp.lure = true, KeyCode::F5 if d => w.r.reload(),
+                KeyCode::KeyE if d => self.inp.drag += 1.0, KeyCode::KeyQ if d => self.inp.drag -= 1.0, KeyCode::KeyC if d && !event.repeat => self.inp.cam = true, KeyCode::Tab if d && !event.repeat => self.inp.lure = true, KeyCode::KeyH if d && !event.repeat => self.inp.help = true, KeyCode::F5 if d => w.r.reload(),
                 KeyCode::Escape if d => { self.grab = false; let _ = w.window.set_cursor_grab(CursorGrabMode::None); w.window.set_cursor_visible(true); } _ => {} } } }
             WindowEvent::RedrawRequested => {
                 let dt = self.last.elapsed().as_secs_f32(); self.last = Instant::now(); self.t += dt;
                 let b = |k: bool| k as i32 as f32; self.inp.rod = bass::math::vec2(b(self.keys[3]) - b(self.keys[2]), b(self.keys[0]) - b(self.keys[1]));
-                let i = if let Some(a) = &mut self.auto { a.drive(&self.g, dt) } else { self.inp }; self.g.update(dt, &i); if let Some((_, s)) = &self.snd { if let Ok(mut s) = s.lock() { s.feed(&self.g, dt.min(0.1)); } } self.inp.look = Default::default(); self.inp.drag = 0.0; self.inp.cam = false; self.inp.lure = false;
+                let i = if let Some(a) = &mut self.auto { a.drive(&self.g, dt) } else { self.inp }; self.g.update(dt, &i); if let Some((_, s)) = &self.snd { if let Ok(mut s) = s.lock() { s.feed(&self.g, dt.min(0.1)); } } self.inp.look = Default::default(); self.inp.drag = 0.0; self.inp.cam = false; self.inp.lure = false; self.inp.help = false;
                 use wgpu::CurrentSurfaceTexture::*;
                 match w.surface.get_current_texture() { Success(t) | Suboptimal(t) => { let v = t.texture.create_view(&Default::default()); let mut e = w.r.dev.create_command_encoder(&Default::default()); w.r.render(&self.g, &mut e, &v, dt, false); w.r.q.submit([e.finish()]); w.r.q.present(t); } _ => w.surface.configure(&w.r.dev, &w.cfg) }
                 if self.quit_after > 0.0 && self.t > self.quit_after { println!("{} 格，平均 {:.1} fps，畫質 {}", w.r.frame, w.r.frame as f32 / self.t, w.r.quality); el.exit(); }
@@ -159,11 +165,12 @@ fn main() {
         Some("--seq") => seq(s(1).unwrap(), s(2).unwrap(), n(3, 16) as usize, n(4, 3) as usize, n(5, 960), n(6, 540), n(7, 1) as u64),
         Some("--bake-fish") => { let t = Instant::now(); bass::gfx::bake::run("assets"); println!("{:.1}s", t.elapsed().as_secs_f32()); }
         Some("--perf") => perf(n(1, 2560), n(2, 1440), n(3, 1) as u64),
+        Some("--coach") => coach(s(1).unwrap_or("out/coach"), n(2, 1) as u64, s(3) == Some("touch"), n(4, 1280), n(5, 720)),
         Some("--wav") => wav(s(1).unwrap(), n(2, 40) as usize, n(3, 1) as u64),
         Some("--demo") => demo(s(1).unwrap_or("out/demo.mp4"), n(2, 9) as u64, s(3).unwrap_or(DEMO), n(4, 1920), n(5, 1080), s(6) == Some("hud")),
         Some("--play") => play_many(s(1).unwrap_or("1"), s(2).unwrap_or("good"), n(3, 120) as f32),
         Some(x) if x.starts_with('-') => { eprintln!("不認得的參數 {x}；可用：--shot --scenes --seq --watch --perf --wav --demo --play --bake-fish，不加參數就開遊戲視窗"); std::process::exit(2); }
         _ => { let el = event_loop(); let q = std::env::var("BASS_SECS").ok().and_then(|x| x.parse().ok()).unwrap_or(0.0); let auto = std::env::var("BASS_AUTO").is_ok().then(|| Auto::new(1, Style::Good));
-            el.run_app(&mut App { win: None, g: Game::new(1), inp: Input::default(), last: Instant::now(), quit_after: q, t: 0.0, keys: [false; 8], auto, grab: false, snd: sound() }).unwrap(); }
+            el.run_app(&mut App { win: None, g: { let mut g = Game::new(1); if auto.is_none() { g.coach.start(0); } g }, inp: Input::default(), last: Instant::now(), quit_after: q, t: 0.0, keys: [false; 8], auto, grab: false, snd: sound() }).unwrap(); }
     }
 }

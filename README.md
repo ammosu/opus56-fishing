@@ -23,6 +23,8 @@ cargo build --release && ./target/release/bass --demo out/demo.mp4
 
 ## 怎麼玩
 
+第一次玩會有新手導覽：一次提示一個動作，做到才往下；咬餌、魚衝、魚跳這些關鍵時刻會放慢，等你做對。第一條魚會刻意放水（魚比較好騙、不會脫鉤、比較快累），釣到之後恢復正常。按 H 可以略過或重看，網頁版會記住學過了，網址加 `?guide=1` 會重新開始。
+
 1. **拋投**：按住左鍵蓄力，放開出竿。按越久拋越遠。
 2. **操作餌**：左鍵收線，右鍵或空白鍵抽竿，停一下再動最誘魚。
 3. **揚竿**：魚咬的瞬間按右鍵或空白鍵。沒揚竿，鉤子刺不進去，魚會吐餌。
@@ -46,6 +48,7 @@ cargo run --release                      # 原生
 python3 -m http.server -d web 8000       # 用新版 Chrome 或 Edge 開 http://localhost:8000
 cargo test --test physics                # 物理與整局測試
 cargo test --test motion                 # 魚的游動、轉彎、起步測試
+cargo test --test coach                 # 新手導覽：兩種模擬新手都要釣得到第一條魚
 cargo test --test tier                   # 自動畫質測試
 ./tools/check.sh                         # 一次平行跑完所有檢查
 ```

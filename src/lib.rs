@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod coach;
 pub mod game;
 pub mod gfx;
 pub mod hud;

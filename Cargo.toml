@@ -28,7 +28,7 @@ wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "*"
 console_error_panic_hook = "*"
 console_log = "*"
-web-sys = { version = "*", features = ["Window","Document","Element","HtmlCanvasElement","HtmlElement","Location","EventTarget","Event","MouseEvent","PointerEvent","WheelEvent","KeyboardEvent","AudioContext","BaseAudioContext","AudioNode","AudioDestinationNode","ScriptProcessorNode","AudioProcessingEvent","AudioBuffer","Navigator","Gamepad","GamepadButton"] }
+web-sys = { version = "*", features = ["Window","Document","Element","HtmlCanvasElement","HtmlElement","Location","EventTarget","Event","MouseEvent","PointerEvent","WheelEvent","KeyboardEvent","AudioContext","BaseAudioContext","AudioNode","AudioDestinationNode","ScriptProcessorNode","AudioProcessingEvent","AudioBuffer","Navigator","Storage","MediaQueryList","Gamepad","GamepadButton"] }
 
 [profile.dev]
 opt-level = 2

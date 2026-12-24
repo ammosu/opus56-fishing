@@ -14,7 +14,8 @@ pub struct Input {
     pub rod: Vec2,
     /// 拖曳力調整量（牛頓）
     pub drag: f32,
-    pub cam: bool, pub lure: bool, pub release: bool,
+    pub cam: bool, pub lure: bool, pub release: bool, /// 開關新手導覽
+    pub help: bool,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Phase { Ready, Charge, Swing, Flight, Fishing, Fight, /// 把魚引到腳邊、伸手撈起
@@ -44,6 +45,7 @@ pub struct Scoop { pub dir: Vec3, /// 魚在哪裡被撈起來（岸上的魚就
 
 #[derive(Clone)]
 pub struct Game {
+    pub coach: crate::coach::Coach,
     pub sc: Scoop, near_wait: f32,
     pub w: World, pub phase: Phase, pub t: f32, pub power: f32,
     pub yaw: f32, pub pitch: f32,
@@ -67,7 +69,7 @@ impl Game {
     pub fn new(seed: u64) -> Self {
         let h = Hand { pos: eye() + vec3(0.24, -0.42, -0.40), dir: vec3(0.1, 0.6, -0.8).normalize() };
         let cam = Camera { pos: eye(), dir: vec3(0.0, -0.1, -1.0).normalize(), up: Vec3::Y, fov: 58.0, focus: 12.0, aperture: 0.0 };
-        let mut g = Game { near_wait: 0.0, sc: Scoop { dir: Vec3::NEG_Z, spot: Vec3::NEG_Z * SPOT, land: false, t0: -1.0, t1: -1.0, c0: Vec3::ZERO, h0: Vec3::X, cam0: cam, look: Vec3::NEG_Z, turn: 0.0 }, w: World::new(seed, h), phase: Phase::Ready, t: 0.0, power: 0.0, yaw: 0.10, pitch: -0.10, rod_el: 0.75, rod_yaw: 0.12, tw: 9.0, strike: 9.0, reel: 0.0, handle: 0.0, lh: 1.0, cant: 0.38, elbow: vec3(-0.22, -0.56, -0.12), mode: CamMode::Auto, view: View::Eye, view_t: 9.0, cam, prev_cam: cam, fixed: None,
+        let mut g = Game { coach: Default::default(), near_wait: 0.0, sc: Scoop { dir: Vec3::NEG_Z, spot: Vec3::NEG_Z * SPOT, land: false, t0: -1.0, t1: -1.0, c0: Vec3::ZERO, h0: Vec3::X, cam0: cam, look: Vec3::NEG_Z, turn: 0.0 }, w: World::new(seed, h), phase: Phase::Ready, t: 0.0, power: 0.0, yaw: 0.10, pitch: -0.10, rod_el: 0.75, rod_yaw: 0.12, tw: 9.0, strike: 9.0, reel: 0.0, handle: 0.0, lh: 1.0, cant: 0.38, elbow: vec3(-0.22, -0.56, -0.12), mode: CamMode::Auto, view: View::Eye, view_t: 9.0, cam, prev_cam: cam, fixed: None,
             slow: 1.0, acc: 0.0, lead: 0.0, catch: None, best: 0.0, count: 0, msg: None, hint: 0.0, fight_t: 0.0, held_main: false, queued: false, ev: vec![], kind: LureKind::Popper, orbit: 0.0, shake: 0.0, time: 0.0, sub: false, surf_t: 0.0, air_t: 0.0, rel_side: 1.0, rel_h: Vec3::NEG_Z, jump_pos: Vec3::ZERO, last: None, peak: 0.0, ncast: 0, gaze: Vec3::NEG_Z, gaze_w: 0.0, idle: 9.0, near_t: 0.0, cuts: 0, air: false, under_t: 0.0, gap: 0.0, glide: (cam, -1.0, false), dodge: Vec3::ZERO, fade: 1.0, eye_fov: 58.0, lift: 0.0 };
         g.w.angler = eye();
         g
@@ -86,7 +88,14 @@ impl Game {
         self.w.tk.drag_set = (self.w.tk.drag_set + inp.drag).clamp(2.0, 60.0);
         if let Some(m) = &mut self.msg { m.1 -= dt; if m.1 <= 0.0 { self.msg = None; } }
         self.flow(dt, inp);
-        let want = if self.view == View::Jump { 0.22 } else { 1.0 };
+        let mut c = std::mem::take(&mut self.coach); if inp.help { if c.on { c.stop(); } else { c.start(self.count); } } c.update(self, inp, dt); self.w.gentle = c.first(self.count);
+        if self.w.gentle { self.w.tk.drag_set = self.w.tk.drag_set.clamp(6.0, 16.0); }
+        if c.calls(self.count, dt) && self.w.lure_out && self.w.hooked.is_none() && !self.w.fish.iter().any(|f| matches!(f.mind.mood, Mood::Notice | Mood::Follow | Mood::Hesitate | Mood::Strike)) {
+            let l = self.w.tk.lure_mid(); if let Some(f) = self.w.fish.iter_mut().filter(|f| matches!(f.mind.mood, Mood::Cruise | Mood::Flee)).min_by(|a, b| a.b.com().distance(l).total_cmp(&b.b.com().distance(l))) { let m = &mut f.mind; m.go(Mood::Cruise, 4.0); m.fear = 0.0; m.interest = 0.5; m.tr.wary = m.tr.wary.min(0.2); m.tr.hunger = 1.0; m.tr.bold = m.tr.bold.max(0.8); } }
+        self.coach = c;
+        // 導覽中關鍵動作第一次出現時放慢，新手才來得及做（平常咬餌只有一秒多）
+        let easy = if !self.coach.on || self.strike < 0.5 { 1.0 } else { self.coach.slow };
+        let want = if self.view == View::Jump { 0.22f32 } else { 1.0 }.min(easy);
         self.slow += (want - self.slow) * damp(if want < 1.0 { 18.0 } else { 5.0 }, dt);
         // 固定時間步
         self.acc += dt * self.slow;
@@ -105,7 +114,7 @@ impl Game {
 
     fn on_event(&mut self, e: Event) {
         match e {
-            Event::Strike { .. } => { self.shake = 0.6; self.hint = 0.0; if self.phase == Phase::Fishing || self.phase == Phase::Flight { self.say("揚竿！", 0.9); } }
+            Event::Strike { .. } => { self.shake = 0.6; self.hint = 0.0; if self.phase == Phase::Fishing || self.phase == Phase::Flight { if !self.coach.on { self.say("揚竿！", 0.9); } } }
             Event::HookSet => { self.fight_t = 0.0; self.cuts = 0; self.gap = 0.0; self.under_t = 0.0; self.surf_t = 0.0; self.go(Phase::Fight); }
             Event::Thrown => { self.say(if self.phase == Phase::Fight { "脫鉤了" } else { "沒刺中，魚吐餌了" }, 2.0); self.go(Phase::Fishing); }
             Event::Broke => { self.say("斷線了", 2.2); self.go(Phase::Lost); }
@@ -489,14 +498,16 @@ fn aim(a: Vec3, b: Vec3, k: f32, turn: f32) -> Vec3 { use std::f32::consts::{PI,
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Style { Good, Tight, Loose, Lazy, /// 新手：反應慢、只會一直收，魚跳也不放低竿子
     Novice, /// 正常打法，但用米諾
-    Minnow }
+    Minnow, /// 第一次玩：只照新手導覽的提示做，不會瞄準
+    Student, /// 手忙腳亂的新手：反應要 1.3 秒，每三個提示漏掉一個，而且一直按著收線
+    Clumsy }
 #[derive(Clone)]
 pub struct Auto { pub style: Style, t: f32, next: f32, rng: Rng, pub casts: u32, react: f32, pub hold_secs: f32, pub yaw_goal: f32, pub power: f32 }
 impl Auto {
     pub fn new(seed: u64, style: Style) -> Self { Auto { style, t: 0.0, next: 1.2, rng: Rng::new(seed ^ 5), casts: 0, react: 0.0, hold_secs: 5.0, yaw_goal: -0.45, power: 0.62 } }
     pub fn drive(&mut self, g: &Game, dt: f32) -> Input {
         let mut i = Input::default(); self.t += dt;
-        let tk = &g.w.tk;
+        let tk = &g.w.tk; if matches!(self.style, Style::Student | Style::Clumsy) { return self.obey(g, dt); }
         match g.phase {
             Phase::Ready => {
                 if self.style == Style::Minnow && g.kind == LureKind::Popper { i.lure = true; }
@@ -526,6 +537,14 @@ impl Auto {
             Phase::Hold => { if g.t > self.hold_secs { i.main = !g.held_main; } }
             _ => {}
         }
+        i
+    }
+    /// 看到提示後約 0.4 秒才反應，提示說什麼就做什麼
+    fn obey(&mut self, g: &Game, dt: f32) -> Input {
+        use crate::coach::Act; let mut i = Input::default(); let bad = self.style == Style::Clumsy; if bad && self.casts == 0 { self.casts = 1; self.yaw_goal = self.rng.r(-1.0, 1.0); self.power = self.rng.r(0.05, 1.0); }
+        if bad && g.phase == Phase::Ready { i.look.x = (self.yaw_goal - g.yaw).clamp(-1.2 * dt, 1.2 * dt); } if bad && g.phase == Phase::Charge { i.main = g.power < self.power; if !i.main { self.casts = 0; } return i; } // 亂瞄、力道亂抓
+        let Some(c) = g.coach.cue.filter(|_| g.coach.cue_t > if bad { 1.3 } else { 0.4 }) else { i.main = bad && g.phase == Phase::Fight; return i }; self.next -= dt; if bad && g.phase == Phase::Fight && (g.time * 0.21).fract() < 0.33 { i.main = true; return i; }
+        match c.act { Act::Hold if g.phase == Phase::Hold => i.main = !g.held_main, Act::Hold => i.main = true, Act::Tug => { if self.next < 0.0 { self.next = 0.7; } i.twitch = self.next > 0.55; } Act::Down => i.rod.y = -1.0, Act::Loosen => i.drag = -0.5, Act::Free | Act::Wait | Act::Keys => {} }
         i
     }
 }

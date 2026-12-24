@@ -26,7 +26,8 @@ pub struct World {
     /// 捧魚時的支撐點（節點, 位置）與魚的朝向
     pub hold: Option<Hold>, /// 捧著的魚身上往下流的水
     pub rill: Option<Box<rill::Rill>>, /// 正在把魚拉到腳邊撈：不會再脫鉤
-    pub landing: bool,
+    pub landing: bool, /// 新手導覽的第一條魚：咬餌撐久一點，刺中後不會脫鉤
+    pub gentle: bool,
     n: Vec<Node>, l: Vec<Link>, f: [f32; 96],
     pub rng: Rng, pub wind: Vec3, pub focus: Vec3,
     pub sense: Sense,
@@ -44,7 +45,7 @@ impl World {
             fish.push(Fish { b: Body::new(len, home, vec3(a.cos(), 0.0, a.sin())), mind: Brain::new(&mut rng, home) });
         }
         let n = fish.len();
-        World { t: 0.0, ticks: 0, water: Water::new(seed), tk: Tackle::new(hand, LureKind::Popper), fish, spray: Spray::new(seed), ev: vec![], hand, hand0: hand, angler: hand.pos, hooked: None, pen: 0.0, loose: 0.0,
+        World { t: 0.0, ticks: 0, water: Water::new(seed), tk: Tackle::new(hand, LureKind::Popper), fish, spray: Spray::new(seed), ev: vec![], hand, hand0: hand, angler: hand.pos, hooked: None, gentle: false, pen: 0.0, loose: 0.0,
             landing: false, lure_out: false, still: 0.0, dry: 9.0, sound: 0.0, pop_cd: 0.0, prev_cup_v: 0.0, was_wet: false, prev_sub: vec![[1.0; N]; n], wet: vec![[0.0; N]; n], air: vec![[0.0; N]; n], jets: vec![], rings: vec![], hold: None, rill: None, n: Vec::with_capacity(96), l: Vec::with_capacity(96), f: [0.0; 96], rng, wind: vec3(0.8, 0.0, 0.5), focus: vec3(0.0, 0.0, -6.0), sense: Sense::default() }
     }
     /// 剛離水：整條魚還濕透
@@ -110,7 +111,7 @@ impl World {
         let wet = tk.lure_sub > 0.12;
         self.dry = if wet { 0.0 } else { self.dry + dt };
         self.still = if v.length() > 0.16 || !wet { 0.0 } else { self.still + dt };
-        self.sense = Sense { on: self.lure_out && self.dry < 1.0 && self.hooked.is_none(), pos: p, vel: v, sound: self.sound, still: self.still, angler: self.angler };
+        self.sense = Sense { on: self.lure_out && self.dry < 1.0 && self.hooked.is_none(), pos: p, vel: v, sound: self.sound, still: self.still, angler: self.angler + if self.gentle && self.hooked.is_none() { (self.angler - self.tk.lure_mid()).normalize_or(Vec3::Z) * 6.0 } else { Vec3::ZERO } };
         self.sound = 0.0;
         // 同時只讓一條魚追
         let chasing = self.fish.iter().position(|f| matches!(f.mind.mood, Mood::Follow | Mood::Hesitate | Mood::Strike | Mood::Notice));
@@ -303,11 +304,11 @@ impl World {
                     let m = f.b.p[0]; let mid = self.tk.lure_mid(); let d = mid.distance(m);
                     // 吸入：張嘴瞬間水流把餌帶進嘴裡
                     if f.b.mouth > 0.4 && d < 0.16 { let pull = (m - mid).normalize_or(Vec3::ZERO) * (0.16 - d) / 0.16 * 90.0 * dt; self.tk.nose_v += pull * 0.6; self.tk.tail_v += pull; }
-                    if d < 0.062 || self.tk.tail.distance(m) < 0.05 {
+                    let r = if self.gentle { 0.045 } else { 0.0 }; if d < 0.062 + r || self.tk.tail.distance(m) < 0.05 + r {
                         self.hooked = Some(i); self.pen = 0.0; self.loose = 0.0;
                         let k = f.b.vel().length();
                         let a = f.mind.rng.r(-0.9, 0.9); f.mind.run_dir = Quat::from_rotation_y(a) * vec3(m.x - self.angler.x, 0.0, m.z - self.angler.z).normalize_or(Vec3::NEG_Z);
-                        let w = 1.1 + 0.7 * (1.0 - f.mind.tr.wary); f.mind.go(Mood::Bitten, w);
+                        let w = if self.gentle { 3.2 } else { 1.1 + 0.7 * (1.0 - f.mind.tr.wary) }; f.mind.go(Mood::Bitten, w);
                         self.ev.push(Event::Strike { p: m, k }); self.tk.tension_max = 0.0;
                         break;
                     }
@@ -320,7 +321,7 @@ impl World {
                 // 魚咬著餌時鉤子卡在嘴裡滑動，要一記急拉（明顯超過平常的拉力）才刺得進去
                 self.pen += if f.mind.mood == Mood::Bitten { (t - 9.5).max(0.0) * 2.6 } else { (t - 5.0).max(0.0) * 0.30 } * dt; self.pen = self.pen.min(1.9);
                 // 魚在空中甩頭時線還繃著，餌的重量會像槓桿一樣把鉤子撬鬆：這時要放低竿子
-                if f.mind.mood == Mood::Air { self.pen -= (t - 2.5).max(0.0) * 0.32 * dt; if self.pen < 0.55 { self.throw(i); return; } } // 刺進去之後，線保持繃緊會越吃越深
+                if f.mind.mood == Mood::Air { self.pen -= (t - 2.5).max(0.0) * 0.32 * dt; if self.gentle { self.pen = self.pen.max(0.8); } if self.pen < 0.55 { self.throw(i); return; } } // 刺進去之後，線保持繃緊會越吃越深
                 if !was && self.pen >= 1.0 && f.mind.mood == Mood::Bitten { self.ev.push(Event::HookSet); f.mind.energy = 1.0; f.mind.jumps = 0; f.mind.go(Mood::Run, 0.9); }
                 if f.mind.mood == Mood::Bitten && f.mind.t > f.mind.next {
                     if self.pen > 0.45 { self.pen = self.pen.min(0.8); self.ev.push(Event::HookSet); f.mind.energy = 1.0; f.mind.jumps = 0; f.mind.go(Mood::Run, 0.9); } else { self.throw(i); return; }
@@ -329,6 +330,7 @@ impl World {
                 let slack = smooth(3.0, 0.6, t);
                 let shake = (f.b.cur.shake + 0.25) * if f.mind.mood == Mood::Air { 0.60 } else { 1.0 }; // 在空中線鬆著時餌跟著頭一起動，鉤子沒有受力，比在水裡甩頭安全；會甩掉的是線繃著的時候
                 self.loose = (self.loose + dt * slack * shake * (1.5 - self.pen.min(1.2)) * 1.12 - dt * 0.12 * (1.0 - slack)).max(0.0);
+                if self.gentle { self.loose = 0.0; f.mind.energy = (f.mind.energy - 0.030 * dt).max(0.0); } // 第一條魚累得比較快
                 if self.loose > 1.0 { self.throw(i); }
             }
         }

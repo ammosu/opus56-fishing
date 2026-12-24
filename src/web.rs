@@ -13,7 +13,7 @@ impl App {
         let b = |k: bool| k as i32 as f32; if !self.touch { self.inp.rod = vec2(b(self.keys[3]) - b(self.keys[2]), b(self.keys[0]) - b(self.keys[1])); }
         let pad = self.pad(dt);
         let i = if let Some(a) = &mut self.auto { a.drive(&self.g, dt) } else { pad.unwrap_or(self.inp) }; self.g.update(dt, &i); if let Some((_, s)) = &self.snd { s.borrow_mut().feed(&self.g, dt.min(0.1)); }
-        self.inp.look = Vec2::ZERO; self.inp.drag = 0.0; self.inp.cam = false; self.inp.lure = false; if self.touch { self.inp.twitch = false; }
+        self.inp.look = Vec2::ZERO; self.inp.drag = 0.0; self.inp.cam = false; self.inp.lure = false; self.inp.help = false; if std::mem::take(&mut self.g.coach.learned) { remember(); } if self.touch { self.inp.twitch = false; }
         use wgpu::CurrentSurfaceTexture::*;
         match self.surface.get_current_texture() {
             Success(t) | Suboptimal(t) => { let v = t.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(self.view), ..Default::default() }); let mut e = self.r.dev.create_command_encoder(&Default::default()); self.r.render(&self.g, &mut e, &v, dt, self.touch); self.r.q.submit([e.finish()]); self.r.q.present(t); true }
@@ -30,9 +30,12 @@ impl App {
     }
     fn key(&mut self, code: &str, d: bool, rep: bool) -> bool {
         match code { "KeyW" | "ArrowUp" => self.keys[0] = d, "KeyS" | "ArrowDown" => self.keys[1] = d, "KeyA" | "ArrowLeft" => self.keys[2] = d, "KeyD" | "ArrowRight" => self.keys[3] = d, "Space" => self.inp.twitch = d,
-            "KeyE" if d => self.inp.drag += 1.0, "KeyQ" if d => self.inp.drag -= 1.0, "KeyC" if d && !rep => self.inp.cam = true, "Tab" if d && !rep => self.inp.lure = true, _ => return false } true
+            "KeyE" if d => self.inp.drag += 1.0, "KeyQ" if d => self.inp.drag -= 1.0, "KeyC" if d && !rep => self.inp.cam = true, "Tab" if d && !rep => self.inp.lure = true, "KeyH" if d && !rep => self.inp.help = true, _ => return false } true
     }
 }
+/// 學過就記在瀏覽器裡，下次不再自動出現；按 H 可以重看，網址加 ?guide=1 也會重新開始
+fn store() -> Option<web_sys::Storage> { web_sys::window()?.local_storage().ok()? }
+fn remember() { if let Some(s) = store() { let _ = s.set_item("bass_guide", "done"); } }
 /// 瀏覽器要有使用者動作才准出聲，所以第一次點擊時才建立
 fn sound() -> Option<(web_sys::AudioContext, Rc<RefCell<Synth>>)> {
     let c = web_sys::AudioContext::new().ok()?; let s = Rc::new(RefCell::new(Synth::new(c.sample_rate()))); let s2 = s.clone();
@@ -58,10 +61,12 @@ pub async fn start(canvas: web_sys::HtmlCanvasElement) -> String {
     // 畫質：網址 ?q=0、1、2 指定；沒指定就自動，觸控裝置從中畫質開始，太慢會再往下降
     let mut r = Renderer::new(d, q, view, w, h); let pick = query.split(['?', '&']).find_map(|s| s.strip_prefix("q=")?.parse::<u8>().ok()); r.auto = pick.is_none(); r.set_quality(pick.unwrap_or(if win.navigator().max_touch_points() > 0 { 1 } else { 2 }).min(2));
     let app = Rc::new(RefCell::new(App { r, canvas: canvas.clone(), surface, cfg, view, g: Game::new(1), inp: Input::default(), keys: [false; 4], pad0: [false; 4], auto, last: 0.0, touch: false, drag_id: None, at: (0.0, 0.0), tap: 0.0, snd: None }));
+    { let mut a = app.borrow_mut(); a.touch = win.match_media("(pointer: coarse)").ok().flatten().is_some_and(|m| m.matches());
+        let seen = store().and_then(|s| s.get_item("bass_guide").ok().flatten()).is_some(); if a.auto.is_none() && (!seen || query.contains("guide")) { a.g.coach.start(0); } }
     let ok = app.borrow_mut().frame(0.0);
     on(&canvas, "pointerdown", &app, |a, e: web_sys::PointerEvent| { e.prevent_default(); a.touch = e.pointer_type() == "touch"; if a.snd.is_none() { a.snd = sound(); }
         if a.touch { let k = a.canvas.width() as f32 / a.canvas.client_width().max(1) as f32; let (x, y) = (e.client_x() as f32 * k, e.client_y() as f32 * k);
-            if let Some(b) = crate::hud::Hud::buttons(&a.g, a.canvas.width() as f32, a.canvas.height() as f32).into_iter().find(|b| vec2(x - b.1, y - b.2).length() < b.3) { match b.0 { "鏡頭" => a.inp.cam = true, "換餌" => a.inp.lure = true, "-" => a.inp.drag -= 1.0, _ => a.inp.drag += 1.0 } return; }
+            if let Some(b) = crate::hud::Hud::buttons(&a.g, a.canvas.width() as f32, a.canvas.height() as f32).into_iter().find(|b| vec2(x - b.1, y - b.2).length() < b.3) { match b.0 { "鏡頭" => a.inp.cam = true, "換餌" => a.inp.lure = true, "略過" | "教學" => a.inp.help = true, "-" => a.inp.drag -= 1.0, _ => a.inp.drag += 1.0 } return; }
             if a.g.hooked_fish().is_some_and(|f| f.mind.mood == crate::sim::brain::Mood::Bitten) { a.inp.twitch = true; } // 咬住時點一下就揚竿
             // 右半邊按住＝蓄力／收線，連點兩下＝抽竿；左半邊拖曳＝轉視角與帶竿
             if (e.client_x() as f32) < a.canvas.client_width() as f32 * 0.45 { a.drag_id = Some(e.pointer_id()); a.at = (e.client_x() as f32, e.client_y() as f32); } else { if e.time_stamp() - a.tap < 320.0 { a.inp.twitch = true; } a.tap = e.time_stamp(); a.inp.main = true; }
