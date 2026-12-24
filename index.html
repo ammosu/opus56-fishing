@@ -1,0 +1,19 @@
+<!doctype html><html lang="zh-Hant-TW"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><link rel="icon" href="data:,"><title>路亞</title>
+<meta name="description" content="清晨的湖邊，釣一條大口黑鱸。魚、釣線、水面全部即時模擬，用 Rust 和 WebGPU 從零寫成。">
+<meta property="og:type" content="website"><meta property="og:url" content="https://ammosu.github.io/opus56-fishing/"><meta property="og:title" content="路亞：瀏覽器裡的寫實釣魚"><meta property="og:description" content="清晨的湖邊，釣一條大口黑鱸。魚、釣線、水面全部即時模擬，用 Rust 和 WebGPU 從零寫成。">
+<meta property="og:image" content="https://ammosu.github.io/opus56-fishing/og.jpg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="雙手捧著一條大口黑鱸，背景是清晨起霧的湖">
+<meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="https://ammosu.github.io/opus56-fishing/og.jpg">
+<style>html,body{margin:0;height:100%;background:#0b0e10;overflow:hidden}canvas{display:block;width:100vw;height:100vh;touch-action:none}#m{position:fixed;inset:0;display:grid;place-items:center;color:#cfd6d6;font:16px system-ui,sans-serif;pointer-events:none}</style>
+<canvas id="c" width="1280" height="720"></canvas><div id="m">載入中</div>
+<script type="module">
+import init,{start} from './pkg/bass.js';
+const c=document.getElementById('c'),m=document.getElementById('m');
+// 像素上限約 250 萬，筆電與手機才跑得動；?res=1 可改倍率
+const q=new URLSearchParams(location.search);
+const fit=()=>{let s=Math.min(devicePixelRatio||1,2)*(+q.get('res')||1);const n=innerWidth*innerHeight*s*s;if(n>2.5e6)s*=Math.sqrt(2.5e6/n);c.width=Math.max(8,innerWidth*s|0);c.height=Math.max(8,innerHeight*s|0)};
+fit();addEventListener('resize',fit);
+const a=await navigator.gpu?.requestAdapter({powerPreference:'high-performance'});
+window.__adapter=a?`${a.info.vendor}/${a.info.architecture}`:null;
+if(!a){m.textContent='這個瀏覽器沒有 WebGPU，請改用新版 Chrome 或 Edge';window.__result='no-webgpu'}
+else{await init();const r=await start(c);m.remove();window.__result=r}
+</script></html>
